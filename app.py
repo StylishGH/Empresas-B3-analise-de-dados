@@ -569,13 +569,13 @@ with tab2:
     with col_c1:
         st.markdown("""
         **Descrição dos Grupos Econômicos:**
-        * **Cluster 0 (Blue Chips & Sólidas):** Empresas grandes, lucros consistentes, ROE médio de ~27% e valorização de +23% a.a.
-        * **Cluster 1 (Titãs da Bolsa):** Petrobras e Vale (escala massiva de dezenas de bilhões de lucro).
+        * **Cluster 0 (Blue Chips & Sólidas):** 6 empresas, como Vale, Ambev, Banco do Brasil e Itaúsa.
+        * **Cluster 1 (Sólidas em Alta):** o maior grupo, com 26 empresas, como B3, Cemig e CSN Mineração.
         """)
     with col_c2:
         st.markdown("""
-        * **Cluster 2 (Campeãs de Super ROE):** Empresas com altíssima eficiência de capital (WEG, Ambev, Sabesp) com ROE médio de ~79%.
-        * **Cluster 3 (Em Queda / Crise):** Empresas que passaram por forte estresse operacional (Magalu, Hapvida) com rentabilidade baixa e retorno de -19% a.a.
+        * **Cluster 2 (Em Queda / Varejo e Dívida):** 13 empresas, como CSN, Cosan e Hapvida.
+        * **Cluster 3 (Petrobras):** isolada em um grupo próprio pela escala.
         """)
 
 # ------------------------------------------------------------------------------

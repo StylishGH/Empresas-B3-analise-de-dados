@@ -1,9 +1,6 @@
 # Metabase — Dashboards & SQL Analítico sobre a B3
 
-Prova prática do uso do **Metabase** (ferramenta padrão de BI/Self-Service em empresas e fintechs, como a BMP) integrado a um banco relacional **PostgreSQL**, sobre os dados contábeis consolidados da B3 em `data/processed`.
-
-🔗 **Acesse o Dashboard Interativo ao Vivo (Link Público):**
-👉 **[Abrir Dashboard no Metabase (Cloudflare Tunnel)](https://accompanying-entirely-column-relaxation.trycloudflare.com/public/dashboard/bdbb04e0-2063-4ae3-9cc3-2592f882cd13)**
+Prova prática do uso do **Metabase** (ferramenta padrão de BI/Self-Service em empresas e fintechs) integrado a um banco relacional **PostgreSQL**, sobre os dados contábeis consolidados da B3 em `data/processed`.
 
 O arquivo canônico com **toda a estrutura DDL, carga e queries SQL comentadas** (desde agregações até Window Functions complexas) está em:
 👉 [`queries_analiticas.sql`](queries_analiticas.sql)
