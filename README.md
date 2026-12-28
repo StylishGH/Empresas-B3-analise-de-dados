@@ -12,18 +12,19 @@ Para o ROE, há algum sinal. Para o preço, não.
 
 ## Resultados
 
-Validação walk-forward: o modelo treina só com anos anteriores ao ano testado (2023, 2024 e 2025; 124 previsões).
+Validação walk-forward: o modelo treina só com anos anteriores ao ano testado (2023, 2024 e 2025; 122 previsões em transições consecutivas de 1 ano, sem clusters globais nas features).
 
 | Alvo | Acurácia do Random Forest | Referência (classe mais comum no treino) |
 | --- | ---: | ---: |
-| ROE sobe | **62,1%** (IC 95%: 53,6% a 70,6%) | 48,4% |
-| Ação sobe | 37,9% | cerca de 22% |
+| ROE sobe | **57,4%** (IC 95%: 48,6% a 66,2%) | 51,6% |
+| Ação sobe | 37,7% | cerca de 20,5% |
 
 O número da ação é ruim: fica abaixo de um cara ou coroa. A referência é baixa porque a direção do mercado mudou de um ano para o outro.
 
-### O erro que eu encontrei
+### Os erros que eu encontrei
 
-A primeira versão separava treino e teste ao acaso (notebook 08). Empresas do mesmo ano caíam nos dois lados e, como Selic, inflação, Ibovespa e dólar são iguais para todas naquele ano, o modelo aprendia o ano. A acurácia para a ação aparecia como 70,3%. Separando por tempo (notebook 09), caiu para 37,9%.
+1. **Split aleatório (notebook 08):** empresas do mesmo ano caíam no treino e no teste e, como Selic, inflação, Ibovespa e dólar são iguais para todas naquele ano, o modelo aprendia o ano. A acurácia para a ação aparecia acima de 70%. Separando por tempo (walk-forward), caiu para 37,7%.
+2. **Vazamento nos clusters (corrigido no `app.py`):** os clusters do K-Means foram calculados sobre médias de 2021–2025 inteiros e entravam como features no classificador, inflando o `ROE_SOBE` de **57,4%** para **62,1%**. Também corrigi duas lacunas de 2 anos (`KLBN11` e `MGLU3`) que o `shift(-1)` tratava como 1 ano. Os clusters ficaram só na aba exploratória.
 
 ## O que foi feito
 

@@ -21,6 +21,11 @@ from sklearn.preprocessing import StandardScaler
 
 BASE_DIR = Path(__file__).resolve().parent
 LOGO_PATH = BASE_DIR / "assets" / "logo.png"
+SEM_CLUSTER_LABEL = "Sem cluster (estreante 2025)"
+FEATURES_ML = [
+    'LUCRO_LIQUIDO_BI', 'PATRIMONIO_LIQUIDO_BI', 'ROE', 'COTACAO_FINAL_ANO',
+    'SELIC_ANO_%', 'VAR_SELIC_PP', 'IPCA_ANO_%', 'IBOV_RETORNO_%', 'DOLAR_VAR_%'
+]
 
 # ==============================================================================
 # CONFIGURAÇÃO DA PÁGINA
@@ -48,11 +53,13 @@ def carregar_dados():
     # Garantir ordenação temporal por empresa
     df = df.sort_values(by=['TICKER', 'ANO']).reset_index(drop=True)
     
-    # Calcular Retorno Anual da Cotação (%)
+    # Calcular Retorno Anual da Cotação (%) apenas para anos consecutivos
     df['RETORNO_ANO_%'] = df.groupby('TICKER')['COTACAO_FINAL_ANO'].pct_change() * 100
-    
-    # Merge com os clusters
+    df.loc[df.groupby('TICKER')['ANO'].diff() != 1, 'RETORNO_ANO_%'] = np.nan
+
+    # Merge com os clusters (apenas descritivo; não entra nos modelos supervisionados)
     df = df.merge(df_clusters[['TICKER', 'CLUSTER', 'PERFIL']], on='TICKER', how='left')
+    df['PERFIL'] = df['PERFIL'].fillna(SEM_CLUSTER_LABEL)
     
     # 3. Tabela Macroeconômica Histórica (2021 a 2025 consolidados - BCB SGS e B3)
     dados_macro = {
@@ -107,42 +114,43 @@ def obter_metricas_macro_atuais():
 @st.cache_resource
 def treinar_modelos(df):
     df_ml = df.copy()
+    df_ml['ANO_PROX'] = df_ml.groupby('TICKER')['ANO'].shift(-1)
     df_ml['ROE_PROX_ANO'] = df_ml.groupby('TICKER')['ROE'].shift(-1)
     df_ml['COTACAO_PROX_ANO'] = df_ml.groupby('TICKER')['COTACAO_FINAL_ANO'].shift(-1)
-    
-    df_ml = df_ml.dropna(subset=['ROE_PROX_ANO', 'COTACAO_PROX_ANO', 'RETORNO_ANO_%']).copy()
-    
+
+    # Mantém apenas transições consecutivas de 1 ano (evita saltos de 2 anos em KLBN11/MGLU3)
+    df_ml = df_ml[df_ml['ANO_PROX'] == df_ml['ANO'] + 1].dropna(
+        subset=['ROE_PROX_ANO', 'COTACAO_PROX_ANO', 'COTACAO_FINAL_ANO']
+    ).copy()
+
     df_ml['ROE_SOBE'] = (df_ml['ROE_PROX_ANO'] > df_ml['ROE']).astype(int)
     df_ml['ACAO_SOBE'] = (df_ml['COTACAO_PROX_ANO'] > df_ml['COTACAO_FINAL_ANO']).astype(int)
-    
-    # Dummies dos clusters
-    df_ml = pd.get_dummies(df_ml, columns=['CLUSTER'], dtype=int)
-    for c in ['CLUSTER_0.0', 'CLUSTER_1.0', 'CLUSTER_2.0', 'CLUSTER_3.0']:
-        if c not in df_ml.columns:
-            df_ml[c] = 0
-            
-    features = [
-        'LUCRO_LIQUIDO_BI', 'PATRIMONIO_LIQUIDO_BI', 'ROE', 'RETORNO_ANO_%',
-        'CLUSTER_0.0', 'CLUSTER_1.0', 'CLUSTER_2.0', 'CLUSTER_3.0',
-        'SELIC_ANO_%', 'VAR_SELIC_PP', 'IPCA_ANO_%', 'IBOV_RETORNO_%', 'DOLAR_VAR_%'
-    ]
-    
+
+    # Sem CLUSTER_*: os clusters do K-Means foram calculados sobre 2021-2025 e vazariam futuro
+    features = list(FEATURES_ML)
+
     X = df_ml[features]
     y_roe = df_ml['ROE_SOBE']
     y_acao = df_ml['ACAO_SOBE']
-    
+
     modelo_roe = Pipeline([
         ('scaler', StandardScaler()),
-        ('classifier', RandomForestClassifier(n_estimators=100, max_depth=4, min_samples_split=5, random_state=42, class_weight='balanced'))
+        ('classifier', RandomForestClassifier(
+            n_estimators=100, max_depth=4, min_samples_split=5,
+            random_state=42, class_weight='balanced'
+        ))
     ])
     modelo_roe.fit(X, y_roe)
-    
+
     modelo_acao = Pipeline([
         ('scaler', StandardScaler()),
-        ('classifier', RandomForestClassifier(n_estimators=100, max_depth=4, min_samples_split=5, random_state=42, class_weight='balanced'))
+        ('classifier', RandomForestClassifier(
+            n_estimators=100, max_depth=4, min_samples_split=5,
+            random_state=42, class_weight='balanced'
+        ))
     ])
     modelo_acao.fit(X, y_acao)
-    
+
     return modelo_roe, modelo_acao, features
 
 modelo_roe, modelo_acao, features_ml = treinar_modelos(df_completo)
@@ -150,9 +158,10 @@ modelo_roe, modelo_acao, features_ml = treinar_modelos(df_completo)
 
 @st.cache_data
 def executar_auditoria_walk_forward(df):
-    """Reproduz a validação Walk-Forward (Notebook 09), o comparativo Antes vs. Depois,
-    o estudo de ablação (ROE vs. Cotação) e o ranking preditivo para 2026."""
+    """Reproduz a validação Walk-Forward sem vazamento de clusters e apenas com
+    transições consecutivas de 1 ano, mais ablação (ROE vs. Cotação) e ranking 2026."""
     df_wf = df.copy()
+    df_wf['ANO_PROX'] = df_wf.groupby('TICKER')['ANO'].shift(-1)
     df_wf['ROE_PROX_ANO'] = df_wf.groupby('TICKER')['ROE'].shift(-1)
     df_wf['COTACAO_PROX_ANO'] = df_wf.groupby('TICKER')['COTACAO_FINAL_ANO'].shift(-1)
     df_wf['ANO_ALVO'] = df_wf['ANO'] + 1
@@ -161,23 +170,15 @@ def executar_auditoria_walk_forward(df):
     df_wf['ACAO_SOBE'] = (df_wf['COTACAO_PROX_ANO'] > df_wf['COTACAO_FINAL_ANO']).astype(float)
     df_wf.loc[df_wf['ROE_PROX_ANO'].isna(), ['ROE_SOBE', 'ACAO_SOBE']] = np.nan
 
-    df_wf = pd.get_dummies(df_wf, columns=['CLUSTER'], dtype=int)
-    for c in ['CLUSTER_0.0', 'CLUSTER_1.0', 'CLUSTER_2.0', 'CLUSTER_3.0']:
-        if c not in df_wf.columns:
-            df_wf[c] = 0
-
-    features_todas = [
-        'LUCRO_LIQUIDO_BI', 'PATRIMONIO_LIQUIDO_BI', 'ROE', 'COTACAO_FINAL_ANO',
-        'CLUSTER_0.0', 'CLUSTER_1.0', 'CLUSTER_2.0', 'CLUSTER_3.0',
-        'SELIC_ANO_%', 'VAR_SELIC_PP', 'IPCA_ANO_%', 'IBOV_RETORNO_%', 'DOLAR_VAR_%'
-    ]
+    # Sem CLUSTER_*: remove vazamento temporal vindo dos clusters globais 2021-2025
+    features_todas = list(FEATURES_ML)
     features_roe_puro = [f for f in features_todas if f != 'COTACAO_FINAL_ANO']
     features_acao_pura = [
         f for f in features_todas
         if f not in ['ROE', 'LUCRO_LIQUIDO_BI', 'PATRIMONIO_LIQUIDO_BI']
     ]
 
-    df_historico = df_wf.dropna(
+    df_historico = df_wf[df_wf['ANO_PROX'] == df_wf['ANO'] + 1].dropna(
         subset=['ROE_PROX_ANO', 'COTACAO_PROX_ANO']
     ).copy()
     df_historico['ROE_SOBE'] = df_historico['ROE_SOBE'].astype(int)
@@ -514,7 +515,7 @@ with tab1:
                 'ROE': '{:.1%}',
                 'COTACAO_FINAL_ANO': 'R$ {:.2f}',
                 'RETORNO_ANO_%': '{:+.1f}%'
-            }),
+            }, na_rep="N/D"),
             use_container_width=True
         )
 
@@ -523,10 +524,18 @@ with tab1:
 # ------------------------------------------------------------------------------
 with tab2:
     st.subheader("Classificação da Empresa no Mercado (K-Means)")
-    
-    st.info(f"📍 **{nome_empresa} ({ticker_selecionado})** pertence ao grupo: **{perfil_empresa}**")
-    
-    df_agg = df_completo.groupby('TICKER').agg({
+
+    if perfil_empresa == SEM_CLUSTER_LABEL:
+        st.info(
+            f"📍 **{nome_empresa} ({ticker_selecionado})** é estreante na base em 2025 "
+            f"(entrou ao atingir PL >= R$ 10 bi) e não faz parte do agrupamento K-Means de "
+            f"46 empresas (2021–2025)."
+        )
+    else:
+        st.info(f"📍 **{nome_empresa} ({ticker_selecionado})** pertence ao grupo: **{perfil_empresa}**")
+
+    df_cluster_plot = df_completo[df_completo['CLUSTER'].notna()]
+    df_agg = df_cluster_plot.groupby('TICKER').agg({
         'EMPRESA': 'first',
         'SETOR': 'first',
         'PERFIL': 'first',
@@ -535,7 +544,7 @@ with tab2:
         'LUCRO_LIQUIDO_BI': 'mean',
         'PATRIMONIO_LIQUIDO_BI': 'mean'
     }).reset_index()
-    
+
     df_agg['ROE_%'] = df_agg['ROE'] * 100
     
     # Gráfico de Dispersão Interativo
@@ -577,6 +586,10 @@ with tab2:
         * **Cluster 2 (Em Queda / Varejo e Dívida):** 13 empresas, como CSN, Cosan e Hapvida.
         * **Cluster 3 (Petrobras):** isolada em um grupo próprio pela escala.
         """)
+    st.caption(
+        "ℹ️ Os clusters do K-Means são exclusivamente descritivos (base 2021–2025) e "
+        "não entram como features nos modelos supervisionados para evitar vazamento temporal de dados."
+    )
 
 # ------------------------------------------------------------------------------
 # ABA 3: SIMULADOR PREDITIVO DE CENÁRIOS & RANKING 2026 (MACHINE LEARNING)
@@ -657,11 +670,7 @@ with tab3:
             'LUCRO_LIQUIDO_BI': ult_dado['LUCRO_LIQUIDO_BI'],
             'PATRIMONIO_LIQUIDO_BI': ult_dado['PATRIMONIO_LIQUIDO_BI'],
             'ROE': ult_dado['ROE'],
-            'RETORNO_ANO_%': ult_dado['RETORNO_ANO_%'] if pd.notnull(ult_dado['RETORNO_ANO_%']) else 0.0,
-            'CLUSTER_0.0': 1 if ult_dado['CLUSTER'] == 0 else 0,
-            'CLUSTER_1.0': 1 if ult_dado['CLUSTER'] == 1 else 0,
-            'CLUSTER_2.0': 1 if ult_dado['CLUSTER'] == 2 else 0,
-            'CLUSTER_3.0': 1 if ult_dado['CLUSTER'] == 3 else 0,
+            'COTACAO_FINAL_ANO': ult_dado['COTACAO_FINAL_ANO'],
             'SELIC_ANO_%': sim_selic,
             'VAR_SELIC_PP': sim_var_selic,
             'IPCA_ANO_%': sim_ipca,
@@ -699,18 +708,39 @@ with tab3:
         st.markdown("---")
         st.markdown("**Probabilidades Estimadas pela Inteligência Artificial:**")
 
-        st.write(f"Probabilidade de alta do **ROE** (Acurácia Walk-Forward: **62,1%**): **{prob_roe_sobe:.1%}**")
+        df_ad = auditoria_wf['df_antes_depois']
+        roe_wf_row = df_ad[(df_ad['Alvo'] == 'ROE_SOBE') & (df_ad['Metodo'].str.startswith('DEPOIS'))].iloc[0]
+        acao_wf_row = df_ad[(df_ad['Alvo'] == 'ACAO_SOBE') & (df_ad['Metodo'].str.startswith('DEPOIS'))].iloc[0]
+        n_wf = int(roe_wf_row['N_Teste'])
+        acc_roe_wf = float(roe_wf_row['Acuracia'])
+        se_roe_wf = float(np.sqrt(acc_roe_wf * (1 - acc_roe_wf) / n_wf))
+        ic_roe_lo = acc_roe_wf - 1.96 * se_roe_wf
+        ic_roe_hi = acc_roe_wf + 1.96 * se_roe_wf
+        acc_acao_wf = float(acao_wf_row['Acuracia'])
+
+        st.write(
+            f"Probabilidade de alta do **ROE** (Acurácia Walk-Forward: **{acc_roe_wf:.1%}**): "
+            f"**{prob_roe_sobe:.1%}**"
+        )
         st.progress(float(prob_roe_sobe))
 
-        st.write(f"Probabilidade de alta da **AÇÃO** (Acurácia Walk-Forward: **37,9%** — alto ruído macro): **{prob_acao_sobe:.1%}**")
+        st.write(
+            f"Probabilidade de alta da **AÇÃO** (Acurácia Walk-Forward: **{acc_acao_wf:.1%}** "
+            f"— alto ruído macro): **{prob_acao_sobe:.1%}**"
+        )
         st.progress(float(prob_acao_sobe))
 
-        st.caption("ℹ️ *Nota Metodológica: O modelo captura forte sinal na evolução contábil (ROE_SOBE = 62,1%, IC 95% [53,6%, 70,6%]), enquanto a variação anual da ação sofre forte influência de choques exógenos de juros.*")
+        st.caption(
+            f"ℹ️ *Nota Metodológica: Modelo sem clusters globais (zero vazamento) e apenas "
+            f"transições consecutivas de 1 ano (N = {n_wf}). "
+            f"ROE_SOBE = {acc_roe_wf:.1%} (IC 95% [{ic_roe_lo:.1%}, {ic_roe_hi:.1%}]); "
+            f"a variação anual da ação sofre forte influência de choques exógenos de juros.*"
+        )
 
     st.markdown("---")
     st.subheader("🏆 Ranking Preditivo 2026 (47 Empresas — Walk-Forward Final)")
     st.markdown("""
-    Abaixo está a projeção completa para **2026** (treinada com todas as transições de `2021 -> 2025` e aplicada aos balanços e preços fechados de 2025).
+    Abaixo está a projeção completa para **2026** (treinada com todas as transições consecutivas de 1 ano entre `2021` e `2025` e aplicada aos balanços e preços fechados de 2025).
     Use o filtro para separar casos de **Reversão à Média (*Turnaround*)** de empresas com **Expansão de Qualidade (`ROE 2025 >= 8%`)**.
     """)
 
@@ -735,7 +765,7 @@ with tab3:
             'PROB_ROE_SUBIR_2026': '{:.1%}',
             'PROB_ACAO_SUBIR_2026': '{:.1%}',
             'SCORE_COMBINADO': '{:.1%}'
-        }),
+        }, na_rep="N/D"),
         use_container_width=True
     )
 
@@ -745,48 +775,68 @@ with tab3:
 with tab4:
     st.subheader("🔬 Auditoria de Machine Learning: Walk-Forward, Ablação & Matriz de Confusão")
     st.markdown("""
-    Esta aba reproduz integralmente os experimentos científicos do **Notebook 09 (`09_exploracao.ipynb`)**,
-    eliminando vazamento temporal (*Data Leakage*), confrontando os modelos contra *baselines* majoritárias
-    e isolando a influência cruzada entre **ROE (Contabilidade)** e **Cotação (Mercado)**.
+    Esta aba executa a validação temporal **Walk-Forward** sem vazamento de clusters globais
+    (os agrupamentos K-Means de 2021–2025 ficam apenas na Aba 2 descritiva) e usando apenas
+    **transições consecutivas de 1 ano** (`ANO_PROX == ANO + 1`), confrontando os modelos contra
+    *baselines* majoritárias e isolando a influência cruzada entre **ROE** e **Cotação**.
     """)
 
-    # KPIs de Destaque
+    df_ad = auditoria_wf['df_antes_depois']
+    row_roe_wf = df_ad[(df_ad['Alvo'] == 'ROE_SOBE') & (df_ad['Metodo'].str.startswith('DEPOIS'))].iloc[0]
+    row_acao_leak = df_ad[(df_ad['Alvo'] == 'ACAO_SOBE') & (df_ad['Metodo'].str.startswith('ANTES'))].iloc[0]
+    row_acao_wf = df_ad[(df_ad['Alvo'] == 'ACAO_SOBE') & (df_ad['Metodo'].str.startswith('DEPOIS'))].iloc[0]
+    row_ab_roe_com = auditoria_wf['df_ablacao'].iloc[0]
+    row_ab_roe_sem = auditoria_wf['df_ablacao'].iloc[1]
+    row_ab_acao_com = auditoria_wf['df_ablacao'].iloc[2]
+    row_ab_acao_sem = auditoria_wf['df_ablacao'].iloc[3]
+
+    n_teste_wf = int(row_roe_wf['N_Teste'])
+    acc_roe = float(row_roe_wf['Acuracia'])
+    dum_roe = float(row_roe_wf['Baseline_Dummy'])
+    se_roe = float(np.sqrt(acc_roe * (1 - acc_roe) / n_teste_wf))
+    ic_lo, ic_hi = acc_roe - 1.96 * se_roe, acc_roe + 1.96 * se_roe
+    delta_dum_pp = (acc_roe - dum_roe) * 100
+    delta_puro_pp = (float(row_ab_roe_sem['Acuracia']) - float(row_ab_roe_com['Acuracia'])) * 100
+
+    # KPIs de Destaque (calculados dinamicamente)
     k1, k2, k3, k4 = st.columns(4)
     with k1:
         st.metric(
             label="Acurácia Global (ROE_SOBE)",
-            value="62,10%",
-            delta="+13,71 p.p. vs Dummy (48,39%)"
+            value=f"{acc_roe:.2%}",
+            delta=f"{delta_dum_pp:+.2f} p.p. vs Dummy ({dum_roe:.2%})"
         )
     with k2:
         st.metric(
             label="F1-Score Global (ROE_SOBE)",
-            value="61,16%",
-            delta="Precisão 60,7% | Recall 61,7%"
+            value=f"{row_roe_wf['F1_Score']:.2%}",
+            delta=f"Precisão {row_roe_wf['Precisao']:.1%} | Recall {row_roe_wf['Recall']:.1%}"
         )
     with k3:
         st.metric(
             label="Intervalo de Confiança 95%",
-            value="[53,6%, 70,6%]",
-            delta="N = 124 testes (3 Folds)"
+            value=f"[{ic_lo:.1%}, {ic_hi:.1%}]",
+            delta=f"N = {n_teste_wf} testes (3 Folds)"
         )
     with k4:
         st.metric(
             label="ROE Puro Contábil (Sem Preço)",
-            value="60,48%",
-            delta="-1,62 p.p. vs Modelo c/ Cotação"
+            value=f"{row_ab_roe_sem['Acuracia']:.2%}",
+            delta=f"{delta_puro_pp:+.2f} p.p. vs Modelo c/ Cotação"
         )
 
     st.markdown("---")
 
     # 1. Tabela Antes vs Depois
     st.markdown("### 1️⃣ Antes vs. Depois: O Efeito do Vazamento Temporal (*Data Leakage*)")
-    st.markdown("""
-    No **Notebook 08**, o uso de `train_test_split(..., random_state=42)` misturou empresas do mesmo ano no treino e no teste.
-    Como as 5 variáveis macroeconômicas (`SELIC`, `IPCA`, `IBOV`, `DOLAR`) são idênticas para todas as empresas num mesmo ano,
-    o modelo "decorava" se a bolsa subiu ou caiu naquele ano, inflando artificialmente a acurácia de `ACAO_SOBE` para **70,27%**.
-    Com a **Validação Walk-Forward (Notebook 09)** na mesma base saneada:
-    """)
+    st.markdown(
+        f"No **Notebook 08**, o uso de `train_test_split(..., random_state=42)` misturou empresas do mesmo ano "
+        f"no treino e no teste. Como as 5 variáveis macroeconômicas (`SELIC`, `IPCA`, `IBOV`, `DOLAR`) são "
+        f"idênticas para todas as empresas num mesmo ano, o modelo decorava se a bolsa subiu ou caiu naquele ano, "
+        f"inflando artificialmente a acurácia de `ACAO_SOBE` para **{row_acao_leak['Acuracia']:.2%}**. "
+        f"Além disso, remover os clusters globais do K-Means (2021–2025) eliminou o vazamento futuro restante. "
+        f"Com a **Validação Walk-Forward** limpa ({n_teste_wf} previsões em 3 folds):"
+    )
     st.dataframe(
         auditoria_wf['df_antes_depois'].style.format({
             'Baseline_Dummy': '{:.2%}',
@@ -802,10 +852,11 @@ with tab4:
 
     # 2. Tabela por Fold (3 Folds)
     st.markdown("### 2️⃣ Desempenho por Fold no Walk-Forward Validation (2023, 2024 e 2025)")
-    st.markdown("""
-    A semente inicial (`2021 -> 2022`, 32 observações) serve exclusivamente como base de treino para o **Fold 1**,
-    pois 2021 não possui histórico prévio na base para ser avaliado como teste. Os **3 Folds de teste** somam **$N = 124$ observações**:
-    """)
+    st.markdown(
+        f"A semente inicial (`2021 -> 2022`, 32 observações) serve exclusivamente como base de treino para o "
+        f"**Fold 1**, pois 2021 não possui histórico prévio na base para ser avaliado como teste. "
+        f"Os **3 Folds de teste** (somente transições consecutivas de 1 ano) somam **$N = {n_teste_wf}$ observações**:"
+    )
     st.dataframe(
         auditoria_wf['df_folds'].style.format({
             'Base_Dummy_Tr': '{:.2%}',
@@ -822,11 +873,16 @@ with tab4:
 
     # 3. Estudo de Ablação (ROE vs Cotação)
     st.markdown("### 3️⃣ Estudo de Ablação de Features: ROE vs. Cotação se influenciam?")
-    st.markdown("""
-    Testamos separadamente se o preço da ação ajuda a prever o ROE (e vice-versa) removendo os respectivos blocos de variáveis:
-    * **ROE (Com Cotação vs. Puro Contábil):** Manter `RETORNO_ANO_%` eleva a acurácia de **60,48%** para **62,10%** (+1,62 p.p.) e o F1 de **59,50%** para **61,16%**, pois o preço de fechamento carrega expectativa futura (*forward-looking*) do mercado.
-    * **AÇÃO (Com ROE vs. Puro Preço):** Incluir `ROE` e balanço melhora o **Recall** (`38,89%` vs. `36,11%`) e o **F1-Score** (`42,11%` vs. `40,94%`), embora a acurácia global continue limitada (~38%–39%) pelas quebras de regime da SELIC.
-    """)
+    st.markdown(
+        f"Testamos separadamente se o preço da ação ajuda a prever o ROE (e vice-versa) removendo os respectivos blocos de variáveis:\n"
+        f"* **ROE (Com Cotação vs. Puro Contábil):** Manter `COTACAO_FINAL_ANO` leva a acurácia de "
+        f"**{row_ab_roe_sem['Acuracia']:.2%}** para **{row_ab_roe_com['Acuracia']:.2%}** "
+        f"({-delta_puro_pp:+.2f} p.p.) e o F1 de **{row_ab_roe_sem['F1_Score']:.2%}** para "
+        f"**{row_ab_roe_com['F1_Score']:.2%}**.\n"
+        f"* **AÇÃO (Com ROE vs. Puro Preço):** Com ROE e balanço a acurácia fica em "
+        f"**{row_ab_acao_com['Acuracia']:.2%}** (F1 `{row_ab_acao_com['F1_Score']:.2%}`), vs. "
+        f"**{row_ab_acao_sem['Acuracia']:.2%}** (F1 `{row_ab_acao_sem['F1_Score']:.2%}`) apenas com preço e macro."
+    )
     st.dataframe(
         auditoria_wf['df_ablacao'].style.format({
             'Acuracia': '{:.2%}',
@@ -840,7 +896,7 @@ with tab4:
     st.markdown("---")
 
     # 4. Gráficos Interativos das Matrizes de Confusão (2x2)
-    st.markdown("### 4️⃣ Gráficos das Matrizes de Confusão ($N = 124$ Testes Walk-Forward)")
+    st.markdown(f"### 4️⃣ Gráficos das Matrizes de Confusão ($N = {n_teste_wf}$ Testes Walk-Forward)")
     st.markdown("""
     Visualização lado a lado das matrizes de confusão `[[VN, FP], [FN, VP]]` para os 4 modelos do estudo de ablação:
     """)
@@ -892,7 +948,7 @@ with tab4:
             st.plotly_chart(fig_cm, use_container_width=True)
 
     st.info(
-        "💡 **Por que ML Clássico Anual acerta Fundamentos (62,1%), mas não Preço de Ação (37,9%)?** "
+        f"💡 **Por que ML Clássico Anual acerta mais Fundamentos ({acc_roe:.1%}) que Preço ({row_acao_wf['Acuracia']:.1%})?** "
         "Balanços contábeis possuem inércia operacional e reversão à média (capturáveis com árvores de decisão em dados anuais). "
         "Já o preço de tela reage diariamente a expectativas futuras de juros (Curva DI), fluxo estrangeiro e eventos globais — "
         "escopo que pertence a **Finanças Quantitativas (Quant)** de alta frequência e fatores de risco, não a dados contábeis anuais."

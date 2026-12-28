@@ -46,12 +46,21 @@ def test_carregar_dados_colunas_e_retorno_anual():
     primeiros = df.sort_values(["TICKER", "ANO"]).groupby("TICKER").head(1)
     assert primeiros["RETORNO_ANO_%"].isna().all()
     assert df["RETORNO_ANO_%"].notna().any()
+    # Estreantes de 2025 têm rótulo explícito em vez de NaN em PERFIL
+    assert df["PERFIL"].notna().all()
+    # Saltos de 2 anos (KLBN11 2023->2025 e MGLU3 2022->2024) não viram retorno anual
+    klbn_2025 = df[(df["TICKER"] == "KLBN11.SA") & (df["ANO"] == 2025)]["RETORNO_ANO_%"].iloc[0]
+    mglu_2024 = df[(df["TICKER"] == "MGLU3.SA") & (df["ANO"] == 2024)]["RETORNO_ANO_%"].iloc[0]
+    assert pd.isna(klbn_2025)
+    assert pd.isna(mglu_2024)
 
 
 def test_treinar_modelos_retorna_pipelines_e_features():
     modelo_roe_novo, modelo_acao_novo, features = treinar_modelos(df_completo)
-    assert len(features) == 13
-    assert "ROE" in features and "CLUSTER_0.0" in features
+    assert len(features) == 9
+    assert "ROE" in features and "COTACAO_FINAL_ANO" in features
+    # Sem vazamento de clusters globais (2021-2025) nas features supervisionadas
+    assert not any(f.startswith("CLUSTER") for f in features)
     for modelo in (modelo_roe_novo, modelo_acao_novo):
         assert hasattr(modelo, "predict_proba")
 
@@ -63,11 +72,7 @@ def test_modelos_preveem_probabilidades_validas():
         "LUCRO_LIQUIDO_BI": ultimo["LUCRO_LIQUIDO_BI"],
         "PATRIMONIO_LIQUIDO_BI": ultimo["PATRIMONIO_LIQUIDO_BI"],
         "ROE": ultimo["ROE"],
-        "RETORNO_ANO_%": ultimo["RETORNO_ANO_%"] if pd.notnull(ultimo["RETORNO_ANO_%"]) else 0.0,
-        "CLUSTER_0.0": 1 if ultimo["CLUSTER"] == 0 else 0,
-        "CLUSTER_1.0": 1 if ultimo["CLUSTER"] == 1 else 0,
-        "CLUSTER_2.0": 1 if ultimo["CLUSTER"] == 2 else 0,
-        "CLUSTER_3.0": 1 if ultimo["CLUSTER"] == 3 else 0,
+        "COTACAO_FINAL_ANO": ultimo["COTACAO_FINAL_ANO"],
         "SELIC_ANO_%": 12.25,
         "VAR_SELIC_PP": 0.5,
         "IPCA_ANO_%": 4.5,
@@ -103,6 +108,9 @@ def test_executar_auditoria_walk_forward_estrutura_e_metricas():
     assert len(res["df_ablacao"]) == 4
     assert len(res["matrizes_ablacao"]) == 4
     assert len(res["df_ranking_2026"]) == 47
-    # Acurácia Walk-Forward do ROE (Com Cotação) deve ser ~62.10% (77 / 124)
+    assert res["df_ranking_2026"]["PERFIL"].notna().all()
+    # Apenas transições consecutivas de 1 ano: 122 previsões nos 3 folds
+    assert res["df_folds"][res["df_folds"]["Alvo"] == "ROE_SOBE"]["N_Teste"].sum() == 122
+    # Acurácia Walk-Forward do ROE (sem vazamento de clusters): 70 / 122 (57,38%)
     acc_roe_wf = res["df_ablacao"].iloc[0]["Acuracia"]
-    assert abs(acc_roe_wf - (77 / 124)) < 1e-6
+    assert abs(acc_roe_wf - (70 / 122)) < 1e-6
