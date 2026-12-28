@@ -12,18 +12,19 @@ For ROE there is some signal. For price there is not.
 
 ## Results
 
-Walk-forward validation: the model trains only on years before the tested one (2023, 2024 and 2025; 124 predictions).
+Walk-forward validation: the model trains only on years before the tested one (2023, 2024 and 2025; 122 predictions across consecutive 1-year transitions, with no global clusters in the features).
 
 | Target | Random Forest accuracy | Baseline (most common class in training) |
 | --- | ---: | ---: |
-| ROE rises | **62.1%** (95% CI: 53.6% to 70.6%) | 48.4% |
-| Stock rises | 37.9% | about 22% |
+| ROE rises | **57.4%** (95% CI: 48.6% to 66.2%) | 51.6% |
+| Stock rises | 37.7% | about 20.5% |
 
 The stock result is poor: below a coin flip. The baseline is low because market direction flipped from one year to the next.
 
-### The mistake I found
+### The mistakes I found
 
-The first version split train and test at random (notebook 08). Companies from the same year landed on both sides and, since interest rate, inflation, Ibovespa and exchange rate are identical for all of them in a given year, the model learned the year. Stock accuracy showed as 70.3%. With a time-based split (notebook 09) it dropped to 37.9%.
+1. **Random split (notebook 08):** companies from the same year landed on both sides and, since interest rate, inflation, Ibovespa and exchange rate are identical for all of them in a given year, the model learned the year. Stock accuracy showed above 70%. With a time-based split (walk-forward), it dropped to 37.7%.
+2. **Cluster leakage (fixed in `app.py`):** K-Means clusters were computed over full 2021–2025 averages and fed into the classifier as features, inflating `ROE_SOBE` from **57.4%** to **62.1%**. I also filtered out two 2-year gaps (`KLBN11` and `MGLU3`) that `shift(-1)` had treated as 1-year transitions. Clusters are now kept strictly in the exploratory tab.
 
 ## What was done
 
